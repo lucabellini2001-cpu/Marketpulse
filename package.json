@@ -1,0 +1,83 @@
+// api/quotes.js
+// Called by the frontend to get current market data
+// Returns JSON with prices, weekly changes and 52-week history
+
+import yahooFinance from 'yahoo-finance2';
+
+const TICKERS = [
+  // EQUITY
+  { id: 'SPY',      cat: 'equity',    name: 'S&P 500 ETF',              ticker: 'SPY' },
+  { id: 'QQQ',      cat: 'equity',    name: 'Nasdaq 100 ETF',           ticker: 'QQQ' },
+  { id: 'VGK',      cat: 'equity',    name: 'STOXX Europe 600 ETF',     ticker: 'VGK' },
+  { id: 'EEM',      cat: 'equity',    name: 'MSCI Emerging Markets',    ticker: 'EEM' },
+  { id: '^VIX',     cat: 'equity',    name: 'VIX — Fear Index',         ticker: '^VIX' },
+  { id: 'IWM',      cat: 'equity',    name: 'Russell 2000',             ticker: 'IWM' },
+  // BOND
+  { id: '^TNX',     cat: 'bond',      name: 'US 10Y Yield',             ticker: '^TNX' },
+  { id: '^TYX',     cat: 'bond',      name: 'US 30Y Yield',             ticker: '^TYX' },
+  { id: '^IRX',     cat: 'bond',      name: 'US 3M T-Bill',             ticker: '^IRX' },
+  { id: 'HYG',      cat: 'bond',      name: 'HY Bond ETF',              ticker: 'HYG' },
+  { id: 'LQD',      cat: 'bond',      name: 'IG Bond ETF',              ticker: 'LQD' },
+  { id: 'TIP',      cat: 'bond',      name: 'TIPS ETF',                 ticker: 'TIP' },
+  // COMMODITY
+  { id: 'GLD',      cat: 'commodity', name: 'Gold ETF',                 ticker: 'GLD' },
+  { id: 'SLV',      cat: 'commodity', name: 'Silver ETF',               ticker: 'SLV' },
+  { id: 'USO',      cat: 'commodity', name: 'WTI Oil ETF',              ticker: 'USO' },
+  { id: 'CPER',     cat: 'commodity', name: 'Copper ETF',               ticker: 'CPER' },
+  // MACRO
+  { id: 'DX-Y.NYB', cat: 'macro',     name: 'US Dollar Index (DXY)',    ticker: 'DX-Y.NYB' },
+  { id: 'EURUSD=X', cat: 'macro',     name: 'EUR/USD',                  ticker: 'EURUSD=X' },
+  { id: 'USDJPY=X', cat: 'macro',     name: 'USD/JPY',                  ticker: 'USDJPY=X' },
+  // SENTIMENT
+  { id: 'UVXY',     cat: 'sentiment', name: 'VIX Short-Term ETF',       ticker: 'UVXY' },
+  { id: 'BITO',     cat: 'sentiment', name: 'Bitcoin ETF',              ticker: 'BITO' },
+];
+
+async function fetchOne(ticker) {
+  try {
+    const result = await yahooFinance.chart(ticker, {
+      interval: '1wk',
+      range: '1y',
+    });
+    const meta  = result.meta;
+    const quotes = result.quotes || [];
+    const closes = quotes.map(q => q.close).filter(v => v != null);
+    const timestamps = quotes.map(q => q.date?.getTime()).filter(Boolean);
+
+    const price     = meta.regularMarketPrice ?? closes.at(-1);
+    const prevClose = meta.chartPreviousClose ?? closes.at(-2);
+    const change    = price - prevClose;
+    const changePct = (change / prevClose) * 100;
+
+    const series = timestamps.map((t, i) => ({ t, v: closes[i] })).filter(x => x.v != null);
+
+    return { price, change, changePct, series, ok: true };
+  } catch (e) {
+    return { price: null, change: null, changePct: null, series: [], ok: false, error: e.message };
+  }
+}
+
+export default async function handler(req, res) {
+  // CORS
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 's-maxage=3600, stale-while-revalidate=7200');
+
+  try {
+    const results = await Promise.allSettled(
+      TICKERS.map(async t => ({ id: t.id, ...(await fetchOne(t.ticker)) }))
+    );
+
+    const data = {};
+    results.forEach(r => {
+      if (r.status === 'fulfilled') data[r.value.id] = r.value;
+    });
+
+    return res.status(200).json({
+      data,
+      tickers: TICKERS,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (e) {
+    return res.status(500).json({ error: e.message });
+  }
+}
